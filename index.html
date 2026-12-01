@@ -8,21 +8,20 @@
   <style>
     html, body { margin: 0; height: 100%; background: #1b1640; overflow: hidden; }
     body { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+    body.tall { justify-content: flex-start; }
     canvas {
       display: block;
-      width: min(100vw, calc((100vh - var(--touch-h, 0px)) * 878 / 688));
+      width: min(100vw, calc(100vh * 878 / 688));
       height: auto;
-      aspect-ratio: 878 / 688;
       touch-action: none;
     }
-    .touch { display: none; width: min(100vw, 520px); padding: 8px 12px 12px; box-sizing: border-box; gap: 8px; }
+    .touch { display: none; width: 100vw; padding: 8px 8px calc(10px + env(safe-area-inset-bottom)); box-sizing: border-box; gap: 8px; }
     .touch button {
       flex: 1; font-size: 1.6rem; padding: 14px 0; border: 0; border-radius: 14px;
       background: #2d265a; color: #f6f1ff; touch-action: none; user-select: none; -webkit-user-select: none;
     }
     .touch button:active { background: #3c2f86; }
     @media (hover: none) and (pointer: coarse) {
-      :root { --touch-h: 84px; }
       .touch { display: flex; }
     }
   </style>
@@ -35,6 +34,7 @@
     <button data-key="ArrowRight" aria-label="Droite">▶</button>
     <button data-key="ArrowDown" aria-label="Descendre">▼</button>
     <button data-key=" " aria-label="Chute directe">⤓</button>
+    <button data-key="p" aria-label="Pause">⏸</button>
   </nav>
   <script src="game.js"></script>
 </body>

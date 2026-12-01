@@ -331,27 +331,50 @@
 
   const fmt = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
+  // Deux mises en page, avec le même dessin :
+  //  - « large » (ordinateur) : plateau à gauche, panneau à droite, comme dans la version Python ;
+  //  - « haute » (téléphone, écran en hauteur) : panneau en bande en haut, plateau dessous
+  //    qui occupe tout le reste de l'écran.
+  const STRIP_H = 96;   // hauteur de la bande du haut en mise en page haute
+
   class Renderer {
     constructor(canvas) {
       this.canvas = canvas;
-      const dpr = Math.max(1, window.devicePixelRatio || 1);
-      canvas.width = WIDTH * dpr;
-      canvas.height = HEIGHT * dpr;
+      this.dpr = Math.max(1, window.devicePixelRatio || 1);
       this.ctx = canvas.getContext('2d');
-      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       // Le plateau est dessiné à part, puis tourné et posé au centre de la zone de jeu.
       this.boardSize = [COLS * CELL + BOARD_PAD * 2, ROWS * CELL + BOARD_PAD * 2];
       this.boardCanvas = document.createElement('canvas');
-      this.boardCanvas.width = this.boardSize[0] * dpr;
-      this.boardCanvas.height = this.boardSize[1] * dpr;
+      this.boardCanvas.width = this.boardSize[0] * this.dpr;
+      this.boardCanvas.height = this.boardSize[1] * this.dpr;
       this.bctx = this.boardCanvas.getContext('2d');
-      this.bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.bctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
       this.angle = 0;   // angle affiché, qui rattrape doucement l'angle visé
+      this.layout = null;
+      this.setLayout(false, AREA);
     }
 
-    text(txt, size, bold, color, x, y, center = false) {
+    // tall : mise en page haute ; height : hauteur logique du canvas en mise en page haute.
+    setLayout(tall, height) {
+      const L = tall
+        ? { tall: true, W: AREA, H: height, area: { x: 0, y: STRIP_H, w: AREA, h: height - STRIP_H } }
+        : { tall: false, W: WIDTH, H: HEIGHT, area: { x: 0, y: 0, w: AREA, h: AREA } };
+      const old = this.layout;
+      if (old && old.tall === L.tall && old.W === L.W && old.H === L.H) return;
+      this.layout = L;
+      this.canvas.width = Math.round(L.W * this.dpr);
+      this.canvas.height = Math.round(L.H * this.dpr);
+      this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    }
+
+    // maxW : si le texte est plus large, on réduit la police jusqu'à ce qu'il tienne.
+    text(txt, size, bold, color, x, y, center = false, maxW = 0) {
       const ctx = this.ctx;
-      ctx.font = `${bold ? 'bold ' : ''}${size}px ${FONT}`;
+      const font = (sz) => `${bold ? 'bold ' : ''}${sz}px ${FONT}`;
+      ctx.font = font(size);
+      if (maxW) {
+        while (size > 9 && ctx.measureText(txt).width > maxW) { size -= 1; ctx.font = font(size); }
+      }
       ctx.fillStyle = rgb(color);
       ctx.textAlign = center ? 'center' : 'left';
       ctx.textBaseline = center ? 'middle' : 'top';
@@ -375,11 +398,12 @@
     draw(game, dt) {
       this.updateAngle(game, dt);
       const ctx = this.ctx;
+      const L = this.layout;
       ctx.fillStyle = rgb(BG);
-      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+      ctx.fillRect(0, 0, L.W, L.H);
       this.drawBoard(game);
       this.blitRotatedBoard();
-      this.drawPanel(game);
+      if (L.tall) this.drawStrip(game); else this.drawPanel(game);
       if (game.bonusTimer > 0 && game.state === 'playing') this.drawBonusMessage(game);
       if (game.state !== 'playing') this.drawOverlay(game);
     }
@@ -433,13 +457,14 @@
     // Tourne le plateau (sens des aiguilles d'une montre) et le centre dans la zone de jeu.
     blitRotatedBoard() {
       const ctx = this.ctx;
+      const a = this.layout.area;
       const rad = this.angle * Math.PI / 180;
       const [w, h] = this.boardSize;
       const boxW = Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad));
       const boxH = Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad));
-      const zoom = Math.min(1, (AREA - 16) / boxW, (AREA - 16) / boxH);
+      const zoom = Math.min(1, (a.w - 16) / boxW, (a.h - 16) / boxH);
       ctx.save();
-      ctx.translate(AREA / 2, AREA / 2);
+      ctx.translate(a.x + a.w / 2, a.y + a.h / 2);
       ctx.rotate(rad);
       ctx.scale(zoom, zoom);
       ctx.imageSmoothingQuality = 'high';
@@ -447,58 +472,80 @@
       ctx.restore();
     }
 
-    drawPanel(game) {
+    // Dessine les 5 cases d'information. rects : un rectangle par case, dans l'ordre
+    // SCORE, NIVEAU, LIGNES, RECORD, SUIVANT. compact : textes plus petits (bande du haut).
+    drawInfoBoxes(game, rects, compact) {
       const ctx = this.ctx;
-      const x = AREA;
-      const w = PANEL_W - 24;
-      this.text('Cascade', 26, true, ACCENT2, x, 24);
-      this.text('Koubi', 26, true, ACCENT, x, 54);
-
-      let y = 104;
+      const labelSize = compact ? 14 : 16;
+      const valueSize = compact ? 24 : 26;
       const stats = [['SCORE', game.score], ['NIVEAU', game.level], ['LIGNES', game.lines], ['RECORD', game.best]];
-      for (const [label, value] of stats) {
-        roundRectPath(ctx, x, y, w, 60, 10);
+      stats.forEach(([label, value], i) => {
+        const r = rects[i];
+        roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
         ctx.fillStyle = rgb(PANEL_BG);
         ctx.fill();
-        this.text(label, 16, false, MUTED, x + 10, y + 6);
-        this.text(fmt(value), 26, true, TEXT, x + 10, y + 26);
-        y += 70;
-      }
+        this.text(label, labelSize, false, MUTED, r.x + 10, r.y + 6, false, r.w - 16);
+        this.text(fmt(value), valueSize, true, TEXT, r.x + 10, r.y + (compact ? 28 : 26), false, r.w - 16);
+      });
 
-      roundRectPath(ctx, x, y, w, 110, 10);
+      const r = rects[4];
+      roundRectPath(ctx, r.x, r.y, r.w, r.h, 10);
       ctx.fillStyle = rgb(PANEL_BG);
       ctx.fill();
-      this.text('SUIVANT', 16, false, MUTED, x + 10, y + 6);
+      const nextLabel = compact ? 12 : labelSize;   // plus petit en bande du haut, pour que « BONUS » tienne
+      this.text('SUIVANT', nextLabel, false, MUTED, r.x + (compact ? 8 : 10), r.y + (compact ? 7 : 6));
       if (game.nextKind === BONUS_KIND) {
-        this.text('BONUS', 16, false, SHAPES[BONUS_KIND].color, x + w - 68, y + 6);
+        this.text('BONUS', nextLabel, false, SHAPES[BONUS_KIND].color, r.x + r.w - (compact ? 46 : 68), r.y + (compact ? 7 : 6));
       }
       const shape = SHAPES[game.nextKind];
-      const size = 22;
+      const size = compact ? 16 : 22;
       const xs = shape.cells.map((cell) => cell[0]);
       const ys = shape.cells.map((cell) => cell[1]);
       const sw = (Math.max(...xs) - Math.min(...xs) + 1) * size;
       const sh = (Math.max(...ys) - Math.min(...ys) + 1) * size;
-      const ox = (x + Math.floor(w / 2)) - Math.floor(sw / 2) - Math.min(...xs) * size;
-      const oy = y + 30 + Math.floor((75 - sh) / 2) - Math.min(...ys) * size;
+      const top = r.y + (compact ? 26 : 30), room = r.h - (compact ? 30 : 35);
+      const ox = (r.x + Math.floor(r.w / 2)) - Math.floor(sw / 2) - Math.min(...xs) * size;
+      const oy = top + Math.floor((room - sh) / 2) - Math.min(...ys) * size;
       for (const [cx, cy] of shape.cells) drawBlock(ctx, ox + cx * size, oy + cy * size, size, game.nextColor);
+    }
+
+    // Panneau de droite (mise en page large), identique à la version Python.
+    drawPanel(game) {
+      const x = AREA;
+      const w = PANEL_W - 24;
+      this.text('Cascade', 26, true, ACCENT2, x, 24);
+      this.text('Koubi', 26, true, ACCENT, x, 54);
+      const rects = [0, 1, 2, 3].map((i) => ({ x, y: 104 + i * 70, w, h: 60 }));
+      rects.push({ x, y: 104 + 4 * 70, w, h: 110 });
+      this.drawInfoBoxes(game, rects, false);
 
       const helpLines = ['← → déplacer', '↑ / X  tourner', 'Z  tourner (inverse)',
         '↓  descendre', 'Espace  chute', 'P  pause'];
-      y += 110 + 16;
+      let y = 104 + 4 * 70 + 110 + 16;
       for (const line of helpLines) {
         this.text(line, 16, false, MUTED, x, y);
         y += 20;
       }
     }
 
+    // Bande du haut (mise en page haute) : mêmes informations, sur une seule ligne.
+    drawStrip(game) {
+      const gap = 8, margin = 10, boxW = (AREA - margin * 2 - gap * 4) / 5;
+      const rects = [0, 1, 2, 3, 4].map((i) => ({
+        x: margin + i * (boxW + gap), y: 10, w: boxW, h: STRIP_H - 20,
+      }));
+      this.drawInfoBoxes(game, rects, true);
+    }
+
     // « BONUS ! » en haut de la zone de jeu, qui grossit puis s'efface.
     drawBonusMessage(game) {
       const ctx = this.ctx;
+      const a = this.layout.area;
       const progress = 1 - game.bonusTimer / BONUS_MESSAGE_MS;   // de 0 à 1
       const scale = 1 + 0.4 * Math.min(1, progress * 4);
       ctx.save();
       ctx.globalAlpha = Math.max(0, Math.min(1, (1 - progress) * 3));
-      ctx.translate(AREA / 2, 70);
+      ctx.translate(a.x + a.w / 2, a.y + 70);
       ctx.scale(scale, scale);
       this.text('BONUS !', 40, true, SHAPES[BONUS_KIND].color, 0, 0, true);
       ctx.restore();
@@ -506,13 +553,15 @@
 
     drawOverlay(game) {
       const ctx = this.ctx;
+      const a = this.layout.area;
       // Le voile et les textes restent droits, même quand le plateau est tourné.
       ctx.fillStyle = 'rgba(18, 14, 46, ' + (200 / 255) + ')';
-      ctx.fillRect(0, 0, AREA, AREA);
-      const cx = AREA / 2, cy = AREA / 2;
+      ctx.fillRect(a.x, a.y, a.w, a.h);
+      const cx = a.x + a.w / 2, cy = a.y + a.h / 2;
       if (game.state === 'menu') {
         this.text('Cascade Koubi', 40, true, ACCENT, cx, cy - 40, true);
         this.text('Entrée pour jouer', 26, true, TEXT, cx, cy + 20, true);
+        if (this.layout.tall) this.text('ou touche l\'écran', 16, false, MUTED, cx, cy + 60, true);
       } else if (game.state === 'paused') {
         this.text('Pause', 40, true, ACCENT, cx, cy - 20, true);
         this.text('P pour reprendre', 16, false, MUTED, cx, cy + 25, true);
@@ -535,6 +584,27 @@
     try { storage = window.localStorage; } catch (e) { /* navigation privée */ }
     const game = new Game(storage);
     const renderer = new Renderer(canvas);
+
+    // Choisit la mise en page selon la forme de la fenêtre, et la refait quand elle change.
+    const nav = document.querySelector('.touch');
+    function applyLayout() {
+      const w = window.innerWidth, h = window.innerHeight;
+      const tall = w < h * 0.9;
+      if (tall) {
+        const navH = nav ? nav.offsetHeight : 0;
+        // Hauteur logique : tout l'écran disponible sous les boutons, entre un carré et 2 carrés.
+        const logical = Math.round(AREA * (h - navH) / w);
+        renderer.setLayout(true, Math.max(AREA * 0.9, Math.min(AREA * 2, logical)));
+        canvas.style.width = '100vw';
+      } else {
+        renderer.setLayout(false, 0);
+        canvas.style.width = '';
+      }
+      document.body.classList.toggle('tall', tall);
+    }
+    applyLayout();
+    window.addEventListener('resize', applyLayout);
+    window.addEventListener('orientationchange', () => setTimeout(applyLayout, 150));
 
     // Touche maintenue -> temps restant avant la prochaine répétition.
     const held = {};
